@@ -1,0 +1,239 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+//  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  // Relations
+  accounts      Account[]
+  sessions      Session[]
+  orders        Order[]
+  
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+  
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ============================================
+// ORDERS & HEADSHOTS
+// ============================================
+
+model Order {
+  id              String      @id @default(cuid())
+  userId          String
+  
+  // Order Status
+  status          OrderStatus @default(CREATED)
+  
+  // Package Details
+  packageType     PackageType @default(STANDARD)
+  headshotCount   Int         @default(50)
+  styleCount      Int         @default(5)
+  
+  // Selected Styles (stored as JSON array of style IDs)
+  selectedStyles  String[]    @default([])
+  
+  // AI Training
+  trainingJobId   String?     // SageMaker training job ID
+  trainingStatus  String?     // Training job status
+  trainedModelArn String?     // ARN of the trained model
+  trainingStartedAt DateTime?
+  trainingCompletedAt DateTime?
+  
+  // Generation
+  generationJobId String?     // Generation job ID
+  generationStartedAt DateTime?
+  generationCompletedAt DateTime?
+  
+  // Payment
+  stripeSessionId   String?   @unique
+  stripePaymentIntentId String? @unique
+  amountCents       Int?
+  currency          String    @default("usd")
+  paidAt            DateTime?
+  refundedAt        DateTime?
+  
+  // Data Retention
+  expiresAt       DateTime?   // When to auto-delete (30 days after completion)
+  deletedAt       DateTime?   // Soft delete timestamp
+  
+  // Timestamps
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  
+  // Relations
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  inputImages     InputImage[]
+  headshots       Headshot[]
+  
+  @@index([userId])
+  @@index([status])
+  @@index([stripeSessionId])
+  @@map("orders")
+}
+
+model InputImage {
+  id          String   @id @default(cuid())
+  orderId     String
+  
+  // File Information
+  originalName String
+  s3Key       String
+  s3Bucket    String
+  url         String
+  
+  // File Metadata
+  fileSize    Int      // in bytes
+  mimeType    String
+  width       Int?
+  height      Int?
+  
+  // Validation Results
+  isValid     Boolean  @default(false)
+  validationErrors String[] @default([])
+  
+  // Face Detection Results (from Bedrock/Rekognition)
+  faceDetected Boolean @default(false)
+  faceConfidence Float?
+  faceBox      Json?   // Bounding box coordinates
+  
+  // Quality Analysis
+  qualityScore Float?  // 0-100 quality score
+  brightness   Float?
+  sharpness    Float?
+  
+  // Timestamps
+  createdAt   DateTime @default(now())
+  uploadedAt  DateTime @default(now())
+  
+  // Relations
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  @@index([orderId])
+  @@map("input_images")
+}
+
+model Headshot {
+  id          String   @id @default(cuid())
+  orderId     String
+  
+  // File Information
+  s3Key       String
+  s3Bucket    String
+  url         String
+  thumbnailUrl String?
+  
+  // Generation Details
+  styleId     String   // Reference to style definition
+  styleName   String   // Human-readable style name
+  prompt      String   @db.Text // The prompt used for generation
+  seed        Int?     // Random seed used
+  
+  // Metadata
+  width       Int      @default(1024)
+  height      Int      @default(1024)
+  fileSize    Int?
+  
+  // User Interaction
+  isFavorite  Boolean  @default(false)
+  isDownloaded Boolean @default(false)
+  downloadCount Int    @default(0)
+  
+  // Quality
+  qualityScore Float?
+  
+  // Timestamps
+  createdAt   DateTime @default(now())
+  generatedAt DateTime @default(now())
+  
+  // Relations
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  @@index([orderId])
+  @@index([styleId])
+  @@map("headshots")
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+enum OrderStatus {
+  CREATED           // Order created, no images yet
+  UPLOADING         // User is uploading images
+  VALIDATING        // Validating uploaded images
+  READY_FOR_TRAINING // Images validated, ready to train
+  TRAINING          // AI model is being trained
+  TRAINING_FAILED   // Training failed
+  READY_FOR_GENERATION // Model trained, ready to generate
+  GENERATING        // Generating headshots
+  GENERATION_FAILED // Generation failed
+  PREVIEW           // Headshots ready for preview (unpaid)
+  COMPLETED         // Paid and delivered
+  REFUNDED          // Payment refunded
+  EXPIRED           // Data has been deleted
+  CANCELLED         // Order cancelled by user
+}
+
+enum PackageType {
+  STARTER   // 50 headshots, 5 styles, $39
+  STANDARD  // 100 headshots, 10 styles, $59
+  PREMIUM   // 200 headshots, 20 styles, $99
+}
